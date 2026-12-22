@@ -109,7 +109,8 @@ int main(int argc, char** argv) {
     // one that was slower asks the other.
     bus.registerObject("/", &door, QDBusConnection::ExportScriptableSlots);
     if (bus.isConnected() && !bus.registerService(AppName)) return askTheFirst();
-    auto keep = [&core] { nox::Core::keepNow(nox::Core::now(core.set, &core)); };
+    // what it is doing, for the desktop: kept in the file, and the shell told to read it again
+    auto keep = [&core] { if (nox::Core::keepNow(nox::Core::now(core.set, &core))) core.shell.call({"changed"}, [](bool, const QString&) {}); };
     auto shown = core.changed;
     core.changed = [&, shown] { shown(); keep(); };
     // asked to end (a logout, kill): as if closed, the model it started included
@@ -123,6 +124,6 @@ int main(int argc, char** argv) {
     keep();
     const int code = app.exec();
     core.changed = [] {};
-    nox::Core::keepNow(nox::Core::now(core.set));
+    if (nox::Core::keepNow(nox::Core::now(core.set)) && core.shell.there()) QProcess::startDetached(core.shell.qs, {"-p", core.shell.root, "ipc", "call", "nox", "changed"});
     return code;
 }

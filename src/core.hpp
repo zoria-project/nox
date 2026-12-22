@@ -421,13 +421,14 @@ public:
                       {"mode", s.mode}, {"workspace", c && !c->workspace.isEmpty() ? c->workspace : s.workspace}, {"server", s.server}, {"modelFile", s.modelFile}, {"modelDirs", s.modelDirs}};
         return o;
     }
-    static void keepNow(const QJsonObject& o) {
+    static bool keepNow(const QJsonObject& o) {
         static QJsonObject last;
-        if (o == last) return;
+        if (o == last) return false;
         last = o;
         QDir().mkpath(stateDir());
         QSaveFile f(stateDir() + "/now.json");
         if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n'); f.commit(); }
+        return true;
     }
     // llama-server for a file, at the address in the settings; it is NOX's child and ends with it
     bool startModel(const QString& path) {

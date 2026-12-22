@@ -270,7 +270,9 @@ public:
         if (w < 0) field->setFocus();
     }
     void bring() { c.meetShell(); if (isMinimized()) showNormal(); show(); raise(); activateWindow(); field->setFocus(); if (!c.busy) c.findModels(); }
+    static bool quiet(const QJsonObject& o) { return !o.contains("attach") && !o.contains("send") && !o.contains("start"); }      // nothing for you to look at
     void take(const QJsonObject& o) {                                 // from the desktop: things to send along, and maybe words
+        c.told(o);
         for (const auto& v : o.value("attach").toArray()) { const QJsonObject a = v.toObject(); if (a.contains("path")) c.attachPath(a.value("path").toString()); else c.attachText(a.value("name").toString("text"), a.value("text").toString()); }
         const QString words = o.value("send").toString();
         if (words.trimmed().isEmpty()) return;

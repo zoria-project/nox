@@ -3,7 +3,9 @@
 //   nox [PATH...]                  the window (the one there is, when there is one); files and folders go along with your next message
 //   nox --show | --hide | --toggle as a desktop's button or shortcut does it; --hide never starts one
 //   nox --ask WORDS                asks at once
-//   nox --take                     what to send along, and words, as JSON on stdin: {"attach": [{"name", "path" | "text"}], "send"}
+//   nox --take                     what to send along, and words, as JSON on stdin: {"attach": [{"name", "path" | "text"}], "send"};
+//                                  also {"set": {"mode", "workspace", "serverArgs", "modelFile"}, "do": "stop" | "reset" | "stopModel",
+//                                  "start": a model's file}. With none of attach, send, start the window stays as it is.
 //   nox --state                    what it is doing, as JSON ({} when it does not run)
 //   nox --server URL ... | --models | --unload | --where URL      the engine alone (engine.hpp)
 #include "engine.hpp"
@@ -13,6 +15,11 @@
 #include <QDBusConnectionInterface>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QSocketNotifier>
+
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
 
 constexpr const char* AppName = "io.github.zoria_project.nox";
 
@@ -25,7 +32,7 @@ public slots:
     Q_SCRIPTABLE void Show() { m_w.bring(); }
     Q_SCRIPTABLE void Hide() { m_w.close(); }
     Q_SCRIPTABLE void Toggle() { if (m_w.isVisible() && !m_w.isMinimized()) m_w.close(); else m_w.bring(); }
-    Q_SCRIPTABLE void Take(const QString& json) { m_w.bring(); m_w.take(QJsonDocument::fromJson(json.toUtf8()).object()); }
+    Q_SCRIPTABLE void Take(const QString& json) { const QJsonObject o = QJsonDocument::fromJson(json.toUtf8()).object(); if (!ui::Window::quiet(o)) m_w.bring(); m_w.take(o); }
     Q_SCRIPTABLE QString State() { QJsonObject o = m_w.c.state(); o["open"] = m_w.isVisible(); return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); }
 private:
     ui::Window& m_w;
@@ -80,6 +87,12 @@ int main(int argc, char** argv) {
     };
     if (bus.isConnected() && bus.interface()->isServiceRegistered(AppName)) return askTheFirst();
     if (hide) return 0;
+    if (!given.isEmpty() && ui::Window::quiet(given)) {               // settings only, and no NOX runs: they are there when it starts
+        nox::Settings s;
+        s.load(), s.take(given.value("set").toObject()), s.save();
+        nox::Core::keepNow(nox::Core::now(s));
+        return 0;
+    }
     nox::Core core;
     ui::Window window(core);
     // closed, it stays while there is a conversation, work, or a model it started; with none of them it ends
@@ -89,7 +102,20 @@ int main(int argc, char** argv) {
     // one that was slower asks the other.
     bus.registerObject("/", &door, QDBusConnection::ExportScriptableSlots);
     if (bus.isConnected() && !bus.registerService(AppName)) return askTheFirst();
+    auto keep = [&core] { nox::Core::keepNow(nox::Core::now(core.set, &core)); };
+    auto shown = core.changed;
+    core.changed = [&, shown] { shown(); keep(); };
+    // asked to end (a logout, kill): as if closed, the model it started included
+    static int bell[2];
+    if (pipe2(bell, O_CLOEXEC | O_NONBLOCK) == 0) {
+        for (int s : {SIGTERM, SIGINT, SIGHUP}) signal(s, [](int) { [[maybe_unused]] const auto n = write(bell[1], "", 1); });
+        QObject::connect(new QSocketNotifier(bell[0], QSocketNotifier::Read, &app), &QSocketNotifier::activated, &app, [&app] { app.quit(); });
+    }
     window.show();
     if (!given.isEmpty()) window.take(given);
-    return app.exec();
+    keep();
+    const int code = app.exec();
+    core.changed = [] {};
+    nox::Core::keepNow(nox::Core::now(core.set));
+    return code;
 }

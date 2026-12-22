@@ -61,9 +61,18 @@ struct Settings {
         text("modelDirs", modelDirs), text("serverArgs", serverArgs), text("modelFile", modelFile);
         autoStart = f.value("autoStart", autoStart).toBool(), moving = f.value("moving", moving).toBool(), zoriafs = f.value("zoriafs", zoriafs).toBool();
         unloadAfter = std::clamp(f.value("unloadAfter", unloadAfter).toInt(), 0, 120);
+        check();
+    }
+    void check() {
         if (mode != "desktop" && mode != "code") mode = "general";
         for (QString* v : {&write, &exec, &outside}) if (*v != "allow" && *v != "never") *v = "ask";     // a level nobody knows is the careful one
         if (server.trimmed().isEmpty()) server = "http://127.0.0.1:8080";
+    }
+    // What the desktop may set for you. What NOX may do, and where its model is, are not among them: only its own window sets those.
+    void take(const QJsonObject& o) {
+        for (const auto& [key, v] : {std::pair<const char*, QString*>{"mode", &mode}, {"workspace", &workspace}, {"serverArgs", &serverArgs}, {"modelFile", &modelFile}})
+            if (o.value(key).isString()) *v = o.value(key).toString().trimmed();
+        check();
     }
     void save() const {
         QSettings& f = file();
@@ -72,20 +81,29 @@ struct Settings {
         f.setValue("autoStart", autoStart), f.setValue("moving", moving), f.setValue("zoriafs", zoriafs), f.setValue("unloadAfter", unloadAfter);
         f.sync();
     }
+    static QString shellModels() {                                    // the folder ZORIA downloads models to, as its settings have it now
+#ifdef NOX_ZORIA
+        const QString d = shellOptions().value("noxDownloadDir").toString();
+        if (!d.isEmpty()) return ":" + expand(d);
+#endif
+        return {};
+    }
 private:
-    void fromShell() {
+    static QJsonObject shellOptions() {                               // ZORIA's settings, the names without their "config."
         QFile f(configDir() + "/zoria/options.json");
-        if (!f.open(QIODevice::ReadOnly)) return;
-        const QJsonObject all = QJsonDocument::fromJson(f.readAll()).object(), o = all.contains("config") && all.value("config").isObject() ? all.value("config").toObject() : all;
-        auto text = [&](const char* k, QString& v) { for (const QString& key : {QString(k), "config." + QString(k)}) if (o.value(key).isString()) v = o.value(key).toString(); };
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        const QJsonObject all = QJsonDocument::fromJson(f.readAll()).object(), nested = all.value("config").toObject();
+        QJsonObject o;
+        for (auto it = all.begin(); it != all.end(); ++it) o[it.key().startsWith("config.") ? it.key().mid(7) : it.key()] = it.value();
+        for (auto it = nested.begin(); it != nested.end(); ++it) o[it.key()] = it.value();
+        return o;
+    }
+    void fromShell() {
+        const QJsonObject o = shellOptions();
+        auto text = [&](const char* k, QString& v) { if (o.value(k).isString()) v = o.value(k).toString(); };
         text("noxServer", server), text("noxWorkspace", workspace), text("noxModel", model), text("noxMode", mode), text("noxWrite", write), text("noxExec", exec), text("noxOutside", outside);
         text("noxModelDirs", modelDirs), text("noxServerArgs", serverArgs), text("noxModelFile", modelFile);
-        QString own;                                                 // where the shell put the models it downloaded
-        text("noxDownloadDir", own);
-        if (!own.isEmpty() && !modelDirs.split(':').contains(own)) modelDirs = modelDirs.isEmpty() ? own : own + ":" + modelDirs;
-        for (const QString& key : {QString("noxAutoStart"), QString("config.noxAutoStart")}) if (o.value(key).isBool()) autoStart = o.value(key).toBool();
-        for (const QString& key : {QString("noxInZoriafs"), QString("config.noxInZoriafs")}) if (o.value(key).isBool()) zoriafs = o.value(key).toBool();
-        for (const QString& key : {QString("noxUnloadAfter"), QString("config.noxUnloadAfter")}) if (o.value(key).isDouble()) unloadAfter = o.value(key).toInt();
+        autoStart = o.value("noxAutoStart").toBool(autoStart), zoriafs = o.value("noxInZoriafs").toBool(zoriafs), unloadAfter = o.value("noxUnloadAfter").toInt(unloadAfter);
     }
 };
 
@@ -363,7 +381,7 @@ public:
         looking = true;
         finder = new QProcess(this);
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert("ZORIA_NOX_MORE_DIRS", QDir::homePath() + "/models" + (set.modelDirs.isEmpty() ? QString() : ":" + set.modelDirs));
+        env.insert("ZORIA_NOX_MORE_DIRS", QDir::homePath() + "/models" + (set.modelDirs.isEmpty() ? QString() : ":" + set.modelDirs) + Settings::shellModels());
         finder->setProcessEnvironment(env);
         connect(finder, &QProcess::finished, this, [this] {
             const QJsonObject o = QJsonDocument::fromJson(finder->readAllStandardOutput()).object();
@@ -376,11 +394,42 @@ public:
             for (const auto& v : o.value("files").toArray()) { const auto s = v.toObject(); modelFiles << ModelFile{s.value("path").toString(), s.value("name").toString(), s.value("size").toDouble()}; }
             std::sort(modelFiles.begin(), modelFiles.end(), [](const ModelFile& a, const ModelFile& b) { return a.name.localeAwareCompare(b.name) < 0; });
             llamaServer = o.value("llama_server").toString(), ollamaProgram = o.value("ollama").toString();
-            if (!starting.isEmpty() && answers(plainUrl(set.server))) modelIsUp(); else dispatch();
+            if (!starting.isEmpty() && answers(plainUrl(set.server))) modelIsUp(); else { startWanted(); dispatch(); }
             changed();
         });
         connect(finder, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) { finder->deleteLater(), finder = nullptr, looking = false, looked = true; dispatch(); changed(); } });
         finder->start(self(), {"--models", "--server", set.server});
+    }
+    // From the desktop, besides words and files: {"set": {...}, "do": "stop" | "reset" | "stopModel", "start": a model's file}
+    void told(const QJsonObject& o) {
+        const QJsonObject s = o.value("set").toObject();
+        Settings then = set;
+        then.take(s);
+        if (then.mode != set.mode && (then.mode != "desktop" || shell.there())) setMode(then.mode);
+        if (then.workspace != set.workspace) setWorkspace(then.workspace);
+        set.serverArgs = then.serverArgs, set.modelFile = then.modelFile;
+        if (!s.isEmpty()) set.save();
+        const QString what = o.value("do").toString();
+        if (what == "stop") stop();
+        else if (what == "reset") reset();
+        else if (what == "stopModel") stopModel();
+        if (const QString file = o.value("start").toString(); !file.isEmpty()) { wantStart = file; if (looked && !finder) startWanted(); }
+        changed();
+    }
+    // what the desktop shows of NOX, kept in a file it can watch (now.json); no word of the conversation is in it
+    static QJsonObject now(const Settings& s, const Core* c = nullptr) {
+        QJsonObject o{{"pid", c ? int(QCoreApplication::applicationPid()) : 0}, {"connected", c && c->connected}, {"busy", c && c->busy}, {"waiting", c && c->waiting()}, {"serving", c && c->serving()},
+                      {"starting", c ? c->starting : QString()}, {"model", c ? c->modelName : QString()}, {"to", c ? c->destination : QString("local")},
+                      {"mode", s.mode}, {"workspace", c && !c->workspace.isEmpty() ? c->workspace : s.workspace}, {"server", s.server}, {"modelFile", s.modelFile}, {"modelDirs", s.modelDirs}};
+        return o;
+    }
+    static void keepNow(const QJsonObject& o) {
+        static QJsonObject last;
+        if (o == last) return;
+        last = o;
+        QDir().mkpath(stateDir());
+        QSaveFile f(stateDir() + "/now.json");
+        if (f.open(QIODevice::WriteOnly)) { f.write(QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n'); f.commit(); }
     }
     // llama-server for a file, at the address in the settings; it is NOX's child and ends with it
     bool startModel(const QString& path) {
@@ -540,6 +589,13 @@ private:
     bool ending = false, requestEnded = false, used = false, resuming = false, flushAfterExit = false;
     QList<QJsonObject> queued;
     std::optional<QJsonObject> pending;
+    QString wantStart;                                                // a file the desktop asked to start, until what there is has been looked at
+    void startWanted() {
+        if (wantStart.isEmpty()) return;
+        const QString file = std::exchange(wantStart, {});
+        if (!startModel(file))
+            messages << Message{"info", QFileInfo(file).fileName() + " was not started: " + (llamaServer.isEmpty() ? "llama-server is not installed" : !isHere(set.server) ? "the address in the settings is not this computer" : "a model answers already"), {}};
+    }
     QTimer idle, waitModel, settle;
     QString settleId, settleAction;
     int tries = 0, chunks = 0;

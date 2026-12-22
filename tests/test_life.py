@@ -153,6 +153,33 @@ class Life(unittest.TestCase):
         journal = (self.d / "state/nox/journal.md").read_text()
         self.assertTrue("started the model small.gguf" in journal and "let the model go after 1 idle minute" in journal)
 
+    def test_what_the_desktop_may_ask_without_words(self):
+        port = free_port()
+        (self.d / "models/small.gguf").write_bytes(b"GGUF")
+        self.settings(server=f"http://127.0.0.1:{port}")
+        now = lambda: json.loads((self.d / "state/nox/now.json").read_text())
+        ini = lambda: (self.d / "config/nox/nox.ini").read_text()
+        # no NOX runs: it is set for later and none is started; what it may do, and its address, are not the desktop's to set
+        self.run_("--take", input=json.dumps({"set": {"mode": "code", "serverArgs": "--jinja", "write": "allow", "server": "http://elsewhere.example"}}))
+        self.assertEqual(self.state(), {})
+        self.assertTrue("mode=code" in ini() and "serverArgs=--jinja" in ini() and "write=ask" in ini() and "elsewhere" not in ini())
+        self.assertEqual((now()["mode"], now()["pid"], now()["connected"]), ("code", 0, False))
+        # a model to start: NOX comes with it, and it is up without a word being sent
+        p = self.start("--take", stdin=json.dumps({"start": str(self.d / "models/small.gguf")}))
+        s = self.until(lambda s: s["serving"] and s["starting"] == "")
+        self.assertEqual((self.said(s, "user"), s["open"]), ([], True))
+        self.assertTrue(answers(port))
+        self.assertEqual((now()["pid"], now()["serving"], now()["modelFile"]), (p.pid, True, str(self.d / "models/small.gguf")))
+        self.run_("--hide")
+        self.run_("--take", input=json.dumps({"set": {"mode": "general"}}))   # its window stays closed
+        s = self.until(lambda s: s["mode"] == "general")
+        self.assertFalse(s["open"])
+        self.run_("--take", input=json.dumps({"do": "stopModel"}))
+        self.until(lambda s: not s["serving"])
+        p.terminate()                                                         # asked to end: it says so on its way
+        self.assertEqual(p.wait(10), 0)
+        self.assertEqual((now()["pid"], now()["busy"]), (0, False))
+
     def test_ollama_is_started_when_it_does_not_run(self):
         self.settings(server="http://" + self.env["OLLAMA_HOST"])
         self.start("--ask", "hello")

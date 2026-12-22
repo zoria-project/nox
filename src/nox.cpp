@@ -33,7 +33,14 @@ public slots:
     Q_SCRIPTABLE void Hide() { m_w.close(); }
     Q_SCRIPTABLE void Toggle() { if (m_w.isVisible() && !m_w.isMinimized()) m_w.close(); else m_w.bring(); }
     Q_SCRIPTABLE void Take(const QString& json) { const QJsonObject o = QJsonDocument::fromJson(json.toUtf8()).object(); if (!ui::Window::quiet(o)) m_w.bring(); m_w.take(o); }
-    Q_SCRIPTABLE QString State() { QJsonObject o = m_w.c.state(); o["open"] = m_w.isVisible(); return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); }
+    Q_SCRIPTABLE QString State() { QJsonObject o = m_w.c.state(); o["open"] = m_w.isVisible();
+        if (qEnvironmentVariable("ZORIA_TEST") == "1") {             // where a test's pointer finds the answers
+            QJsonObject at;
+            for (auto* b : m_w.findChildren<QPushButton*>())
+                if (b->isVisible() && !b->text().isEmpty()) { const QPoint c = b->mapTo(&m_w, b->rect().center()); at[b->text()] = QJsonObject{{"x", c.x()}, {"y", c.y()}, {"window", QJsonArray{m_w.width(), m_w.height()}}}; }
+            o["buttons"] = at;
+        }
+        return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact)); }
 private:
     ui::Window& m_w;
 };

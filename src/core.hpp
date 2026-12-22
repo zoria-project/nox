@@ -43,6 +43,18 @@ inline QString tilde(QString p) { const QString h = QDir::homePath(); if (p == h
 inline QString plainUrl(QString u) { while (u.endsWith('/')) u.chop(1); return u; }
 inline QString shortNumber(double n) { return n >= 1e12 ? QString::number(n / 1e12, 'f', 2) + " T" : n >= 1e9 ? QString::number(n / 1e9, 'f', 1) + " G" : n >= 1e6 ? QString::number(n / 1e6, 'f', 1) + " M" : n >= 1000 ? QString::number(n / 1000, 'f', n >= 100000 ? 0 : 1) + "k" : QString::number(qRound64(n)); }
 
+// ZORIA, when NOX is its (NOX_ZORIA): where the shell is and the program that asks it; empty otherwise
+inline QString shellRoot() {
+#ifdef NOX_ZORIA
+    const QString given = qEnvironmentVariable("ZORIA_SHELL_ROOT");
+    if (!given.isEmpty()) return given;
+    for (const QString& d : {QCoreApplication::applicationDirPath() + "/..", QString("/usr/share/zoria"), QString("/usr/lib/zoria")})
+        if (QFile::exists(d + "/shell.qml")) return QDir::cleanPath(d);
+#endif
+    return {};
+}
+inline QString shellProgram() { return QStandardPaths::findExecutable("qs"); }
+
 // ---------------------------------------------------------------------------------------------- settings
 struct Settings {
     QString server = "http://127.0.0.1:8080", workspace, model, mode = "general", write = "ask", exec = "ask", outside = "ask";
@@ -81,25 +93,13 @@ struct Settings {
         f.setValue("autoStart", autoStart), f.setValue("moving", moving), f.setValue("zoriafs", zoriafs), f.setValue("unloadAfter", unloadAfter);
         f.sync();
     }
-    static QString shellModels() {                                    // the folder ZORIA downloads models to, as its settings have it now
-#ifdef NOX_ZORIA
-        const QString d = shellOptions().value("noxDownloadDir").toString();
-        if (!d.isEmpty()) return ":" + expand(d);
-#endif
-        return {};
-    }
 private:
-    static QJsonObject shellOptions() {                               // ZORIA's settings, the names without their "config."
-        QFile f(configDir() + "/zoria/options.json");
-        if (!f.open(QIODevice::ReadOnly)) return {};
-        const QJsonObject all = QJsonDocument::fromJson(f.readAll()).object(), nested = all.value("config").toObject();
-        QJsonObject o;
-        for (auto it = all.begin(); it != all.end(); ++it) o[it.key().startsWith("config.") ? it.key().mid(7) : it.key()] = it.value();
-        for (auto it = nested.begin(); it != nested.end(); ++it) o[it.key()] = it.value();
-        return o;
-    }
+    // ZORIA's settings of the agent it had before NOX was a program of its own: asked once, at the first start
     void fromShell() {
-        const QJsonObject o = shellOptions();
+        QProcess p;
+        p.start(shellProgram(), {"-p", shellRoot(), "ipc", "call", "nox", "about"});
+        if (shellRoot().isEmpty() || !p.waitForFinished(4000)) { p.kill(); p.waitForFinished(500); return; }
+        const QJsonObject o = QJsonDocument::fromJson(p.readAllStandardOutput()).object().value("before").toObject();
         auto text = [&](const char* k, QString& v) { if (o.value(k).isString()) v = o.value(k).toString(); };
         text("noxServer", server), text("noxWorkspace", workspace), text("noxModel", model), text("noxMode", mode), text("noxWrite", write), text("noxExec", exec), text("noxOutside", outside);
         text("noxModelDirs", modelDirs), text("noxServerArgs", serverArgs), text("noxModelFile", modelFile);
@@ -113,13 +113,8 @@ private:
 class Shell : public QObject {
 public:
     explicit Shell(QObject* parent = nullptr) : QObject(parent) {
-#ifdef NOX_ZORIA
-        root = qEnvironmentVariable("ZORIA_SHELL_ROOT");
-        if (root.isEmpty())
-            for (const QString& d : {QCoreApplication::applicationDirPath() + "/..", QString("/usr/share/zoria"), QString("/usr/lib/zoria")})
-                if (QFile::exists(d + "/shell.qml")) { root = QDir::cleanPath(d); break; }
-        qs = QStandardPaths::findExecutable("qs");
-#endif
+        root = shellRoot();
+        if (!root.isEmpty()) qs = shellProgram();
     }
     QString root, qs;
     bool there() const { return !root.isEmpty() && !qs.isEmpty(); }
@@ -381,12 +376,13 @@ public:
         looking = true;
         finder = new QProcess(this);
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        env.insert("ZORIA_NOX_MORE_DIRS", QDir::homePath() + "/models" + (set.modelDirs.isEmpty() ? QString() : ":" + set.modelDirs) + Settings::shellModels());
+        env.insert("ZORIA_NOX_MORE_DIRS", QDir::homePath() + "/models" + (set.modelDirs.isEmpty() ? QString() : ":" + set.modelDirs) + (shellModels.isEmpty() ? QString() : ":" + shellModels));
         finder->setProcessEnvironment(env);
         connect(finder, &QProcess::finished, this, [this] {
             const QJsonObject o = QJsonDocument::fromJson(finder->readAllStandardOutput()).object();
             finder->deleteLater(), finder = nullptr;
             looking = false;
+            if (std::exchange(again, false)) { findModels(); return; }      // there was one more folder to look in
             looked = true;
             if (o.isEmpty()) { dispatch(); changed(); return; }
             servers.clear(), modelFiles.clear();
@@ -586,7 +582,7 @@ public:
 
 private:
     QPointer<QProcess> engine, llama, ollama, finder;
-    bool ending = false, requestEnded = false, used = false, resuming = false, flushAfterExit = false;
+    bool again = false, ending = false, requestEnded = false, used = false, resuming = false, flushAfterExit = false;
     QList<QJsonObject> queued;
     std::optional<QJsonObject> pending;
     QString wantStart;                                                // a file the desktop asked to start, until what there is has been looked at
@@ -743,10 +739,12 @@ private:
     }
 
 public:
-    QString mount;                                                    // ZORIAFS, when the shell says it is mounted
+    QString mount, shellModels;                                       // ZORIAFS, when it is mounted, and the folder the shell downloads models to
     void meetShell() {
-        shell.call({"mount"}, [this](bool ok, const QString& dir) {
-            const QString now = ok ? dir.trimmed() : QString();
+        shell.call({"about"}, [this](bool ok, const QString& said) {
+            const QJsonObject o = ok ? QJsonDocument::fromJson(said.toUtf8()).object() : QJsonObject();
+            const QString now = o.value("mount").toString(), models = expand(o.value("models").toString());
+            if (models != shellModels) { shellModels = models; if (finder) again = true; else findModels(); }
             if (now == mount) return;
             mount = now;
             if (engine) command({{"cmd", "zoriafs"}, {"path", set.zoriafs ? mount : QString()}});

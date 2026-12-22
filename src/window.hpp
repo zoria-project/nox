@@ -673,7 +673,7 @@ private:
         v->addWidget(room);
         room->setFixedHeight(60);
         QTimer::singleShot(0, room, [this, room, in] {                // once it is dressed and has its width: as high as its words, up to a third of the window
-            room->setFixedHeight(std::clamp(std::max(in->layout()->totalHeightForWidth(std::max(120, room->width())), in->minimumSizeHint().height()) + 4, 24, std::max(80, height() / 3)));
+            room->setFixedHeight(std::clamp(std::max(in->layout()->totalHeightForWidth(std::max({120, room->width(), field->width() - 26})), in->minimumSizeHint().height()) + 4, 24, std::max(80, height() / 3)));
         });
         if (a.name == "outside") v->addWidget(label("ALWAYS HERE lets it into all of " + tilde(a.args.value("folder").toString()) + " for this conversation.", "dim", true));
         const char* names[][3] = {{"DENY", "deny", ""}, {"ONCE", "once", "main"}, {"ALWAYS HERE", "always", ""}};

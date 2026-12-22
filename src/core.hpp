@@ -58,7 +58,7 @@ inline QString shellProgram() { return QStandardPaths::findExecutable("qs"); }
 // ---------------------------------------------------------------------------------------------- settings
 struct Settings {
     QString server = "http://127.0.0.1:8080", workspace, model, mode = "general", write = "ask", exec = "ask", outside = "ask";
-    QString modelDirs, serverArgs, modelFile;
+    QString modelDirs, serverArgs, modelFile, voiceModel;
     bool autoStart = false, moving = true, zoriafs = true;
     int unloadAfter = 10;
 
@@ -70,7 +70,7 @@ struct Settings {
 #endif
         auto text = [&](const char* k, QString& v) { v = f.value(k, v).toString(); };
         text("server", server), text("workspace", workspace), text("model", model), text("mode", mode), text("write", write), text("exec", exec), text("outside", outside);
-        text("modelDirs", modelDirs), text("serverArgs", serverArgs), text("modelFile", modelFile);
+        text("modelDirs", modelDirs), text("serverArgs", serverArgs), text("modelFile", modelFile), text("voiceModel", voiceModel);
         autoStart = f.value("autoStart", autoStart).toBool(), moving = f.value("moving", moving).toBool(), zoriafs = f.value("zoriafs", zoriafs).toBool();
         unloadAfter = std::clamp(f.value("unloadAfter", unloadAfter).toInt(), 0, 120);
         check();
@@ -89,7 +89,7 @@ struct Settings {
     void save() const {
         QSettings& f = file();
         f.setValue("server", server), f.setValue("workspace", workspace), f.setValue("model", model), f.setValue("mode", mode), f.setValue("write", write), f.setValue("exec", exec);
-        f.setValue("outside", outside), f.setValue("modelDirs", modelDirs), f.setValue("serverArgs", serverArgs), f.setValue("modelFile", modelFile);
+        f.setValue("outside", outside), f.setValue("modelDirs", modelDirs), f.setValue("serverArgs", serverArgs), f.setValue("modelFile", modelFile), f.setValue("voiceModel", voiceModel);
         f.setValue("autoStart", autoStart), f.setValue("moving", moving), f.setValue("zoriafs", zoriafs), f.setValue("unloadAfter", unloadAfter);
         f.sync();
     }

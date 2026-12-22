@@ -66,7 +66,7 @@ struct Settings {
     void load() {
         QSettings& f = file();
 #ifdef NOX_ZORIA
-        if (f.allKeys().isEmpty()) fromShell();                      // the first start: what the shell's panel was set to
+        if (!f.contains("server") && fromShell()) { check(); save(); return; }      // the first start: what the shell had set, kept from now on
 #endif
         auto text = [&](const char* k, QString& v) { v = f.value(k, v).toString(); };
         text("server", server), text("workspace", workspace), text("model", model), text("mode", mode), text("write", write), text("exec", exec), text("outside", outside);
@@ -95,15 +95,17 @@ struct Settings {
     }
 private:
     // ZORIA's settings of the agent it had before NOX was a program of its own: asked once, at the first start
-    void fromShell() {
+    bool fromShell() {
         QProcess p;
         p.start(shellProgram(), {"-p", shellRoot(), "ipc", "call", "nox", "about"});
-        if (shellRoot().isEmpty() || !p.waitForFinished(4000)) { p.kill(); p.waitForFinished(500); return; }
+        if (shellRoot().isEmpty() || !p.waitForFinished(4000)) { p.kill(); p.waitForFinished(500); return false; }
         const QJsonObject o = QJsonDocument::fromJson(p.readAllStandardOutput()).object().value("before").toObject();
+        if (o.isEmpty()) return false;
         auto text = [&](const char* k, QString& v) { if (o.value(k).isString()) v = o.value(k).toString(); };
         text("noxServer", server), text("noxWorkspace", workspace), text("noxModel", model), text("noxMode", mode), text("noxWrite", write), text("noxExec", exec), text("noxOutside", outside);
         text("noxModelDirs", modelDirs), text("noxServerArgs", serverArgs), text("noxModelFile", modelFile);
-        autoStart = o.value("noxAutoStart").toBool(autoStart), zoriafs = o.value("noxInZoriafs").toBool(zoriafs), unloadAfter = o.value("noxUnloadAfter").toInt(unloadAfter);
+        autoStart = o.value("noxAutoStart").toBool(autoStart), zoriafs = o.value("noxInZoriafs").toBool(zoriafs), unloadAfter = std::clamp(o.value("noxUnloadAfter").toInt(unloadAfter), 0, 120);
+        return true;
     }
 };
 

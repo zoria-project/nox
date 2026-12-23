@@ -4,7 +4,7 @@
 //   nox --show | --hide | --toggle as a desktop's button or shortcut does it; --hide never starts one
 //   nox --ask WORDS                asks at once
 //   nox --take                     what to send along, and words, as JSON on stdin: {"attach": [{"name", "path" | "text"}], "send"};
-//                                  also {"set": {"mode", "workspace", "serverArgs", "modelFile"}, "do": "stop" | "reset" | "stopModel",
+//                                  also {"set": {"mode", "workspace", "serverArgs", "modelFile", "server" (on this computer)}, "do": "stop" | "reset" | "stopModel",
 //                                  "start": a model's file}. With none of attach, send, start the window stays as it is.
 //   nox --state                    what it is doing, as JSON ({} when it does not run)
 //   nox --listen                   what you say, written down, for a desktop: JSON lines on stdout ({"listening"}, {"level", "seconds"},

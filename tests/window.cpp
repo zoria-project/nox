@@ -24,6 +24,13 @@ int main(int argc, char** argv) {
     w.resize(1200, 760);
     w.show();
     OK(until([&] { return !c.looking && c.looked; }));
+    {   // the shell writes the letters' sizes scaled already: they are not scaled again
+        apptheme::Theme t;
+        t.uiScale = 150, t.fontNormal = 21, t.fontSmall = 18;
+        Look k;
+        k.from(t);
+        OK(k.font.pixelSize() == 21 && k.small.pixelSize() == 18);
+    }
     // before the first word: the cat, large, resting
     auto cats = w.findChildren<QWidget*>();
     QList<Cat*> cat;

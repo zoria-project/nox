@@ -211,6 +211,7 @@ public:
     // what it is doing right now: "read" the prompt, "write" the answer, or "" (thinking of nothing, a tool, waiting)
     QString phase;
     double phaseDone = 0, phaseTotal = 0, rate = 0;                   // tokens; tokens a second
+    double lastRead = 0, lastWrite = 0;                             // the last request's pace, by the server: prompt and answer
     bool rateMeasured = false;                                        // by the server; else counted here from what arrives
     int contextUsed = 0;                                              // tokens in the conversation as the server counted them
     int contextTokens() const { if (contextUsed) return contextUsed; int n = 0; for (const Source& s : context) n += s.tokens; return n; }
@@ -594,6 +595,12 @@ public:
         } else if (ev == "shape") {
             shape = e;
             shape.remove("ev");
+            // a looped model NOX started with a pass count of its own runs that many, not what its file says
+            if (const int file = shape.value("loops").toInt(); llama && set.loops > 0 && file > 1) {
+                const int now = set.loops;
+                shape["mults"] = shape.value("mults").toDouble() + (now - file) * shape.value("loopMults").toDouble();
+                shape["loops"] = now;
+            }
         } else if (ev == "state") {
             busy = e.value("busy").toBool();
             if (busy) { used = true; idle.stop(); phase = "read", phaseDone = phaseTotal = rate = 0, chunks = 0; }
@@ -642,7 +649,8 @@ public:
             const double p = e.value("prompt_n").toDouble(), c = e.value("cache_n").toDouble(), g = e.value("predicted_n").toDouble();
             totals.prompt += p, totals.cache += c, totals.predicted += g, totals.promptMs += e.value("prompt_ms").toDouble(), totals.predictedMs += e.value("predicted_ms").toDouble(), ++totals.n;
             contextUsed = int(p + c + g);
-            if (const double ms = e.value("predicted_ms").toDouble(); ms > 0) rate = g * 1000 / ms, rateMeasured = true;
+            if (const double ms = e.value("predicted_ms").toDouble(); ms > 0) rate = lastWrite = g * 1000 / ms, rateMeasured = true;
+            if (const double ms = e.value("prompt_ms").toDouble(); ms > 0 && p > 0) lastRead = p * 1000 / ms;
             phase = busy ? "read" : "", phaseDone = phaseTotal = 0, chunks = 0;
         } else if (ev == "approve") {
             approvals << Approval{text("id"), text("name"), text("text"), e.value("args").toObject()};

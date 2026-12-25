@@ -449,8 +449,19 @@ private:
         iv->addLayout(list), iv->addStretch(1);
         scroll->setWidget(inside);
         // while you read the end, the end stays in sight; when you went up to read, it leaves you there
-        connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int max) { if (atEnd) scroll->verticalScrollBar()->setValue(max); });
-        connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int y) { atEnd = y >= scroll->verticalScrollBar()->maximum() - 24; });
+        // Any step up lets go of the end, however small (a touchpad moves a few pixels at a time, and with a quick model
+        // the next words came before 24 of them were gone, pulling you back down); only the very end takes hold again.
+        connect(scroll->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int max) {
+            if (!atEnd) return;
+            pinning = true, scroll->verticalScrollBar()->setValue(max), pinning = false;
+        });
+        connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int y) {
+            const int before = lastY;
+            lastY = y;
+            if (pinning) return;
+            if (y >= scroll->verticalScrollBar()->maximum() - 2) atEnd = true;
+            else if (y < before) atEnd = false;
+        });
         welcome = new QWidget;
         auto* w = new QVBoxLayout(welcome);
         w->addStretch(1);
@@ -695,7 +706,8 @@ public:
 private:
 
     // ------------------------------------------------------------------------------------------ keeping up
-    bool atEnd = true;
+    bool atEnd = true, pinning = false;
+    int lastY = 0;
     void arrange() {
         if (!largePane || !side || !talkPane) return;
         const bool narrow = width() < 860;
@@ -747,8 +759,10 @@ private:
         foot1->setProperty("warn", c.destination != "local"), again(foot1);
         const QString quant = c.shape.value("quant").toString();
         foot2->setText(c.connected ? c.modelName + (quant.isEmpty() || c.modelName.contains(quant, Qt::CaseInsensitive) ? QString() : " · " + quant) : QString());
+        auto ts = [](double r) { return QString::number(r, 'f', r < 10 ? 1 : 0); };
+        const QString last = c.lastWrite > 0 ? " · last answer " + ts(c.lastWrite) + " t/s" + (c.lastRead > 0 ? ", prompt " + ts(c.lastRead) + " t/s" : QString()) : QString();
         const QString pace = c.rate > 0 ? " · " + QString(c.rateMeasured ? "" : "about ") + QString::number(c.rate, 'f', c.rate < 10 ? 1 : 0) + " tokens/s" : QString();
-        foot3->setText(!c.starting.isEmpty() ? "the model is starting" : c.waiting() ? "waiting for you" : c.phase == "write" ? "writing" + pace : c.phase == "read" ? "reading" + (c.phaseTotal > 0 ? QString(" %1%").arg(qRound(100 * c.phaseDone / c.phaseTotal)) : QString()) + pace : c.busy ? "working" : c.connected ? "idle" : "asleep until your first message");
+        foot3->setText(!c.starting.isEmpty() ? "the model is starting" : c.waiting() ? "waiting for you" : c.phase == "write" ? "writing" + pace : c.phase == "read" ? "reading" + (c.phaseTotal > 0 ? QString(" %1%").arg(qRound(100 * c.phaseDone / c.phaseTotal)) : QString()) + pace : c.busy ? "working" : c.connected ? "idle" + last : "asleep until your first message");
         foot4->setText(c.contextTokens() ? "context " + shortNumber(c.contextTokens()) + (c.nCtx ? " / " + shortNumber(c.nCtx) : "") : QString());
 
         if (const int step = c.overrideStep; step >= 1 && step <= 3) {

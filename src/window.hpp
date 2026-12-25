@@ -876,6 +876,19 @@ private:
         }
         const Approval a = c.approvals[0];
         v->addWidget(label(c.approvals.size() > 1 ? QString("NOX wants to (1 of %1)").arg(c.approvals.size()) : QString("NOX wants to"), "dim"));
+        if (a.look.contains("kind")) {                                // new clothes for the desktop: seen before they are worn
+            v->addWidget(label(Core::describe(a), "said", true));
+            if (!a.look.value("colors").toObject().isEmpty()) v->addWidget(new Dress(a.look, k.font, k.lineDim));
+            QStringList moved;
+            for (const auto& x : a.look.value("moved").toArray()) moved << x.toString();
+            if (!moved.isEmpty()) v->addWidget(label("Moved a little, so it can be read: " + moved.join(", ") + ".", "dim", true));
+            auto say = [&](const QString& name, const char* kind, std::function<void()> then) { auto* b = button(name, kind); connect(b, &QPushButton::clicked, this, then); h->addWidget(b); };
+            say("DENY", nullptr, [this, id = a.id] { c.approve(id, "deny"); });
+            if (a.look.value("kind").toString() == "palette") say("ANOTHER ONE", nullptr, [this, id = a.id] { c.approve(id, "deny", "make another one: the same wish, clearly different colours and another name"); });
+            say(a.look.value("undo").toBool() ? "GO BACK" : "WEAR IT", "main", [this, id = a.id] { c.approve(id, "once"); });
+            v->addWidget(row);
+            return;
+        }
         auto* what = label(Core::describe(a), "said", true);
         what->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::MinimumExpanding), what->setTextInteractionFlags(Qt::TextSelectableByMouse);
         auto* room = new QScrollArea;                                 // all of a long command can be read before it is allowed
@@ -896,18 +909,6 @@ private:
             room->setFixedHeight(std::clamp(std::max(in->layout()->totalHeightForWidth(std::max({120, room->width(), field->width() - 26})), in->minimumSizeHint().height()) + 4, 24, std::max(80, height() / 3)));
         });
         if (a.name == "outside") v->addWidget(label("ALWAYS HERE lets it into all of " + tilde(a.args.value("folder").toString()) + " for this conversation.", "dim", true));
-        if (a.look.contains("kind")) {                                // new clothes for the desktop: seen before they are worn
-            if (!a.look.value("colors").toObject().isEmpty()) v->addWidget(new Dress(a.look, k.font, k.lineDim));
-            QStringList moved;
-            for (const auto& x : a.look.value("moved").toArray()) moved << x.toString();
-            if (!moved.isEmpty()) v->addWidget(label("Moved a little, so it can be read: " + moved.join(", ") + ".", "dim", true));
-            auto say = [&](const QString& name, const char* kind, std::function<void()> then) { auto* b = button(name, kind); connect(b, &QPushButton::clicked, this, then); h->addWidget(b); };
-            say("DENY", nullptr, [this, id = a.id] { c.approve(id, "deny"); });
-            if (a.look.value("kind").toString() == "palette") say("ANOTHER ONE", nullptr, [this, id = a.id] { c.approve(id, "deny", "make another one: the same wish, clearly different colours and another name"); });
-            say(a.look.value("undo").toBool() ? "GO BACK" : "WEAR IT", "main", [this, id = a.id] { c.approve(id, "once"); });
-            v->addWidget(row);
-            return;
-        }
         const char* names[][3] = {{"DENY", "deny", ""}, {"ONCE", "once", "main"}, {"ALWAYS HERE", "always", ""}};
         for (const auto& n : names) { auto* b = button(n[0], *n[2] ? n[2] : nullptr); connect(b, &QPushButton::clicked, this, [this, id = a.id, w = QString(n[1])] { c.approve(id, w); }); h->addWidget(b); }
         v->addWidget(row);

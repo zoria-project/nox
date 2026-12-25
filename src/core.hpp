@@ -183,7 +183,9 @@ public:
         settle.setInterval(600);
         connect(&settle, &QTimer::timeout, this, [this] {
             const QString id = settleId, action = settleAction;
-            shell.call({"desktop"}, [this, id, action](bool, const QString& page) { command({{"cmd", "result"}, {"id", id}, {"ok", true}, {"text", "done: " + action + "\n\n[desktop.md]\n" + page.trimmed() + "\n[/desktop.md]"}}); });
+            shell.call({"desktop"}, [this, id, action](bool ok, const QString& page) {
+                if (!ok && settleTries-- > 0) { settle.start(1000); return; }       // a new preset: the shell is starting again
+                command({{"cmd", "result"}, {"id", id}, {"ok", true}, {"text", "done: " + action + "\n\n[desktop.md]\n" + page.trimmed() + "\n[/desktop.md]"}}); });
         });
     }
     ~Core() override {
@@ -665,6 +667,11 @@ public:
             for (const auto& o : e.value("options").toArray()) q.options << o.toVariant().toString();
             asks << q;
             wanted();
+        } else if (ev == "tell") {                                    // more about one part of the desktop: read, never done
+            shell.call({"tell", text("part")}, [this, id = text("id"), part = text("part")](bool ok, const QString& said) {
+                const bool there = ok && !said.trimmed().isEmpty();
+                command({{"cmd", "result"}, {"id", id}, {"ok", there}, {"text", there ? said.trimmed() : "the desktop tells nothing about " + part}});
+            });
         } else if (ev == "action") {
             act(text("id"), text("action"));
         } else if (ev == "info" || ev == "error") {
@@ -703,6 +710,7 @@ private:
     }
     QTimer idle, waitModel, settle;
     QString settleId, settleAction;
+    int settleTries = 0;
     int tries = 0, chunks = 0;
     QElapsedTimer since;
     QByteArray buffer;
@@ -757,7 +765,7 @@ private:
     }
     void go(QJsonObject c) {                                          // the desktop as it is now goes along, when there is one
         busy = true, idle.stop(), changed();                          // until the engine says so itself
-        if (!shell.there()) { command(c); return; }
+        if (!shell.there() || set.mode == "code") { command(c); return; }           // a coding job starts from the project instead (project.hpp)
         shell.call({"desktop"}, [this, c](bool ok, const QString& page) mutable { if (ok && !page.trimmed().isEmpty()) c["desktop"] = page; command(c); });
     }
     void flush() {
@@ -837,7 +845,7 @@ private:
             note("did on the desktop · " + what + " (" + action + ")");
             messages << Message{"info", "desktop: " + what, {}};
             changed();
-            if (set.mode == "desktop") { settleId = id, settleAction = action; settle.start(); }      // it reads the desktop again once the windows have settled
+            if (set.mode == "desktop") { settleId = id, settleAction = action, settleTries = 8; settle.start(600); }      // it reads the desktop again once the windows have settled
             else command({{"cmd", "result"}, {"id", id}, {"ok", true}, {"text", "done: " + action}});
         });
     }

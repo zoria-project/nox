@@ -133,20 +133,92 @@ class Code(base.Engine):
         for s in ("[project]", "name: work", "make: all, check", "tests/: test_a.py", "Tabs, never spaces.", "notes.txt"):
             self.assertIn(s, first)
         if base.bwrap_works():
-            for s in ("branch: trunk", "First words", "?? AGENTS.md"):
+            for s in ("branch: trunk", "?? AGENTS.md"):
                 self.assertIn(s, first)
         self.assertNotIn("[desktop.md]", json.dumps(server.requests))
         self.assertEqual(json.dumps(server.requests[1]["messages"]).count("[project]"), json.dumps(server.requests[0]["messages"]).count("[project]"))       # once, not with every message
         offered = {f["function"]["name"] for f in server.requests[0]["tools"]}
-        self.assertEqual(offered, {"read", "ls", "grep", "edit", "write", "bash", "ask", "tasks"})
+        self.assertTrue({"read", "ls", "grep", "edit", "write", "bash", "ask", "tasks"} <= offered and not {"desktop", "zoria", "new_theme", "window"} & offered, offered)
 
     def test_the_desktop_is_not_its_business(self):
         server = self.first(reply=({"tool": "desktop", "args": {"action": "ui:night"}}, {"content": "ok"}))
         self.assertIn("not part of a coding job", [m["content"] for m in server.requests[1]["messages"] if m["role"] == "tool"][0])
 
 
+@unittest.skipUnless(base.bwrap_works(), "no bubblewrap here")
+class Workbench(base.Engine):
+    """gcc, clang, fish and python as tools: each is one command, shown as it runs; a check needs no yes."""
+
+    def job(self, *calls, answer="once", extra=()):
+        server, nox, _ = self.start([*({"tool": t, "args": a} for t, a in calls), {"content": "done"}], "--mode", "code", *extra)
+        asked = []
+
+        def say(ev):
+            asked.append(ev["args"].get("cmd"))
+            nox.cmd(cmd="approve", id=ev["id"], answer=answer)
+        self.turn(nox, "go", say)
+        return server, asked, [m["content"] for m in server.requests[-1]["messages"] if m["role"] == "tool"]
+
+    def test_it_is_told_what_is_installed(self):
+        server, *_ = self.job()
+        system = server.requests[0]["messages"][0]["content"]
+        offered = {f["function"]["name"]: f["function"]["parameters"]["properties"] for f in server.requests[0]["tools"]}
+        for program, tool in (("gcc", "compile"), ("clang", "compile"), ("fish", "fish"), ("python3", "python"), ("bash", "check")):
+            if Path("/usr/bin", program).exists():
+                self.assertRegex(system, rf"[ :]{program} \d+\.\d+")
+                self.assertIn(tool, offered)
+        self.assertEqual(offered["compile"]["compiler"]["enum"], [c for c in ("gcc", "g++", "clang", "clang++") if Path("/usr/bin", c).exists()])
+
+    def test_both_compilers(self):
+        (self.ws / "a.cpp").write_text('#include <iostream>\nint main(int n, char** v) { std::cout << "hi " << (n > 1 ? v[1] : "") << __VERSION__; }\n')
+        (self.ws / "b.c").write_text('#include <stdio.h>\nint main(void) { int unused; puts("plain"); }\n')
+        _, asked, said = self.job(("compile", {"files": "a.cpp", "compiler": "gcc", "flags": "-std=c++20", "run": True, "args": "you"}),
+                                  ("compile", {"files": ["a.cpp"], "compiler": "clang++", "run": True}), ("compile", {"files": "b.c", "run": True}), ("compile", {"files": "../x.c"}))
+        self.assertEqual(asked[0], "g++ -Wall -Wextra -g '-std=c++20' './a.cpp' -o /tmp/program && /tmp/program 'you'")
+        self.assertEqual(len(asked), 3)
+        self.assertIn("hi you", said[0])
+        self.assertIn("Clang", said[1])
+        self.assertTrue("plain" in said[2] and "unused" in said[2], said[2])
+        self.assertIn("not in the workspace", said[3])
+        self.assertEqual({p.name for p in self.ws.iterdir()}, {"a.cpp", "b.c", "notes.txt"})      # nothing is left behind
+
+    def test_a_check_reads_only_and_needs_no_yes(self):
+        ran = self.ws / "ran"
+        files = {"good.py": f"open({str(ran)!r}, 'w')\n", "bad.py": "def f(:\n", "good.fish": "function a; echo hi; end\n", "bad.fish": "function a; echo hi\n",
+                 "bad.sh": "if true; then\n", "bad.cpp": "int main() { return x; }\n", "good.c": "int main(void) { return 0; }\n", "bad.json": "{,}", "tool": "#!/bin/sh\nif\n", "a.xyz": "?"}
+        for name, text in files.items():
+            (self.ws / name).write_text(text)
+        _, asked, said = self.job(*(("check", {"path": n}) for n in files), ("check", {"path": "/etc/passwd"}), ("check", {"path": "good.c", "flags": "-fplugin=./evil.so"}))
+        self.assertEqual(asked, [])
+        self.assertFalse(ran.exists())
+        for n, text in zip(files, said):
+            if n.startswith("good"):
+                self.assertEqual(text, "no mistakes found in " + n)
+            else:
+                self.assertNotIn("no mistakes", text, n)
+        self.assertIn("undeclared", said[5])
+        self.assertIn("no file in the workspace", said[-2])
+        self.assertIn("use compile", said[-1])
+        self.assertEqual({p.name for p in self.ws.iterdir()}, {*files, "notes.txt"})
+
+    @unittest.skipUnless(Path("/usr/bin/fish").exists(), "no fish here")
+    def test_fish_and_python_in_their_own_language(self):
+        _, asked, said = self.job(("fish", {"cmd": "for i in (seq 2); echo \"it's $i\"; end"}), ("python", {"code": "print('a' * 3,\n  6 * 7)"}))
+        self.assertTrue(asked[0].startswith("fish --no-config -c ") and asked[1].startswith("python3 -c "), asked)
+        self.assertIn("it's 1\nit's 2", said[0])
+        self.assertIn("aaa 42", said[1])
+
+    def test_the_settings_still_rule(self):
+        server, asked, said = self.job(("compile", {"files": "notes.txt"}), ("check", {"path": "notes.txt"}), extra=("--exec", "never"))
+        self.assertEqual(asked, [])
+        self.assertFalse({"bash", "fish", "python", "compile", "check"} & {f["function"]["name"] for f in server.requests[0]["tools"]})
+        self.assertTrue(all(t.startswith("error") for t in said), said)
+        _, asked, said = self.job(("python", {"code": "print(1)"}), answer="deny")
+        self.assertIn("user denied", said[0])
+
+
 # the tests of the engine itself run from their own file
-for c in (Tools, Code):
+for c in (Tools, Code, Workbench):
     for n in dir(base.Engine):
         if n.startswith("test_") and n not in c.__dict__:
             setattr(c, n, None)

@@ -159,7 +159,7 @@ struct Tool { QString id, name, state, task, summary; QJsonObject args; };   // 
 struct Touched { QString path, last; QHash<QString, int> ops; int added = 0, removed = 0; bool changed() const { return ops.contains("edit") || ops.contains("write"); } };
 struct Source { QString name; int tokens; };
 struct Attached { QString name, path, text; bool dir = false; };
-struct Approval { QString id, name, text; QJsonObject args; };
+struct Approval { QString id, name, text; QJsonObject args, look; };          // look: the colours it would put on (kind, name, colors, moved)
 struct Question { QString id, question; QStringList options; };
 
 class Core : public QObject {
@@ -237,6 +237,7 @@ public:
         if ((t.isEmpty() && attachments.isEmpty()) || busy || pending) return;
         const QString ws = workspaceFor(attachments);                 // files from another folder, nothing going on: the work moves there
         if (!ws.isEmpty() && !workspace.isEmpty() && ws != workspace && set.workspace.isEmpty()) command({{"cmd", "workspace"}, {"path", ws}});
+        back = {};
         pending = say(t);
         dispatch();
     }
@@ -251,7 +252,21 @@ public:
         if (set.autoStart && !set.modelFile.isEmpty() && !connected && !llama && servers.isEmpty() && !llamaServer.isEmpty() && startModel(set.modelFile)) { resuming = true; return; }
         flush();
     }
+    // One step back from a look NOX put on: offered under the conversation until the next message. Your own click, so nothing asks again.
+    struct { QString words, button, action; } back;
+    void goBack() {
+        const QString action = back.action;
+        back = {};
+        shell.call({"act", action}, [this](bool ok, const QString& said) {
+            const QString what = said.trimmed();
+            if (ok && !what.isEmpty()) note("you took back · " + what);
+            messages << Message{"info", ok && !what.isEmpty() ? "desktop: " + what : "there is nothing to go back to any more", {}};
+            changed();
+        });
+        changed();
+    }
     void approve(const QString& id, const QString& answer, const QString& feedback = {}) {
+        for (const Approval& a : approvals) if (a.id == id && a.name == "desktop") dressing = answer == "deny" ? QJsonObject() : a.look;
         for (const Approval& a : approvals) if (a.id == id) note((answer == "deny" ? "refused" : answer == "always" ? "allowed always here" : "allowed once") + QString(" · ") + describe(a));
         approvals.removeIf([&](const Approval& a) { return a.id == id; });
         command({{"cmd", "approve"}, {"id", id}, {"answer", answer}, {"feedback", feedback}});
@@ -278,6 +293,7 @@ public:
     }
     static QString describe(const Approval& a) {
         const QString path = a.args.value("path").toString();
+        if (a.name == "desktop" && !a.look.isEmpty() && !a.text.isEmpty()) return a.text;
         if (a.name == "desktop") return "do on the desktop: " + (a.text.isEmpty() ? a.args.value("action").toString() : a.text);
         if (a.name == "zoria") return "write to the desktop: " + (a.text.isEmpty() ? "/zoria/" + path : a.text);
         if (a.name == "bash") return "run " + (a.args.contains("cmd") ? a.args.value("cmd").toString() : a.text);
@@ -655,11 +671,16 @@ public:
             if (const double ms = e.value("prompt_ms").toDouble(); ms > 0 && p > 0) lastRead = p * 1000 / ms;
             phase = busy ? "read" : "", phaseDone = phaseTotal = 0, chunks = 0;
         } else if (ev == "approve") {
-            approvals << Approval{text("id"), text("name"), text("text"), e.value("args").toObject()};
+            approvals << Approval{text("id"), text("name"), text("text"), e.value("args").toObject(), {}};
             mark(text("id"), "waiting");
             if (text("name") == "desktop")                            // in the desktop's own words
                 shell.call({"label", e.value("args").toObject().value("action").toString()}, [this, id = text("id")](bool ok, const QString& said) {
                     if (ok && !said.trimmed().isEmpty()) for (Approval& a : approvals) if (a.id == id) { a.text = said.trimmed(); changed(); }
+                });
+            if (static const QRegularExpression dress("^(theme|preset|palette):"); text("name") == "desktop" && dress.match(approvals.last().args.value("action").toString()).hasMatch())
+                shell.call({"look", approvals.last().args.value("action").toString()}, [this, id = text("id")](bool ok, const QString& said) {
+                    const QJsonObject look = ok ? QJsonDocument::fromJson(said.toUtf8()).object() : QJsonObject();
+                    if (!look.isEmpty()) for (Approval& a : approvals) if (a.id == id) { a.look = look; changed(); }
                 });
             wanted();
         } else if (ev == "ask") {
@@ -709,6 +730,7 @@ private:
             messages << Message{"info", QFileInfo(file).fileName() + " was not started: " + (llamaServer.isEmpty() ? "llama-server is not installed" : !isHere(set.server) ? "the address in the settings is not this computer" : busy ? "an answer is being written" : llama ? "NOX runs another model" : "no address here is free"), {}};
     }
     QTimer idle, waitModel, settle;
+    QJsonObject dressing;                                             // the look just allowed, until the shell says it is on
     QString settleId, settleAction;
     int settleTries = 0;
     int tries = 0, chunks = 0;
@@ -844,6 +866,11 @@ private:
             if (!ok || what.isEmpty()) { command({{"cmd", "result"}, {"id", id}, {"ok", false}, {"text", "not an action this desktop offers: " + action}}); return; }
             note("did on the desktop · " + what + " (" + action + ")");
             messages << Message{"info", "desktop: " + what, {}};
+            if (const QJsonObject d = std::exchange(dressing, {}); !d.isEmpty() && !d.value("undo").toBool()) {
+                const QString kind = d.value("kind").toString();
+                back = {d.value("name").toString() + (kind == "palette" ? " is on, and kept among your palettes." : " is on."),
+                        kind == "preset" ? "BACK TO THE LOOK BEFORE" : "BACK TO THE COLOURS BEFORE", kind == "preset" ? "preset:undo" : "theme:undo"};
+            }
             changed();
             if (set.mode == "desktop") { settleId = id, settleAction = action, settleTries = 8; settle.start(600); }      // it reads the desktop again once the windows have settled
             else command({{"cmd", "result"}, {"id", id}, {"ok", true}, {"text", "done: " + action}});

@@ -1,6 +1,5 @@
-// project.hpp — what a coding job starts from: a page about the project, put before the first message (the user,
-// 2026-12-25: "do samego kodu dajesz mu inny prefill"). A small model spends its first five calls on finding out what is
-// here and how it is tested; this says it at once. Nothing of the project is run: git is asked inside the sandbox, without
+// project.hpp — a few lines about the project before a coding job's first message: its branch, what is changed, how it is
+// built and tested, its own rules. A small model spends its first calls on finding that out. The tools are in code.hpp. Nothing of the project is run: git is asked inside the sandbox, without
 // a network, and only when commands are not switched off.
 #pragma once
 #include "sandbox.hpp"
@@ -72,7 +71,6 @@ inline QString page(Sandbox& sb, bool commands) {
         if (commands) {
             const QStringList changed = git(sb, "status --porcelain").split('\n', Qt::SkipEmptyParts);
             out << (changed.isEmpty() ? "changed, not committed: nothing" : "changed, not committed (the user's, before you began):\n  " + changed.mid(0, 20).join("\n  ") + (changed.size() > 20 ? QString("\n  and %1 more").arg(changed.size() - 20) : QString()));
-            if (const QString log = git(sb, "log --format=%s -5"); !log.isEmpty()) out << "last commits:\n  " + QString(log).replace("\n", "\n  ");
         }
     }
     out << "in it: " + names.join("  ") + (all.size() > 50 ? QString("  and %1 more").arg(all.size() - 50) : QString());
@@ -80,7 +78,6 @@ inline QString page(Sandbox& sb, bool commands) {
     bool rules = false;
     for (const char* f : {"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md"})
         if (const QString t = head(d.filePath(f), 3000); !rules && !t.isEmpty()) out << QString("the project's own rules (%1):\n").arg(f) + t, rules = true;
-    if (const QString t = head(d.filePath("README.md"), rules ? 600 : 1200); !t.isEmpty()) out << "README.md begins:\n" + t;
     return out.join('\n');
 }
 

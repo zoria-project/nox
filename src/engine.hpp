@@ -36,6 +36,7 @@
 #include "tools.hpp"
 #include "desktop.hpp"
 #include "project.hpp"
+#include "code.hpp"
 
 #include <QCommandLineParser>
 #include <QDirIterator>
@@ -85,23 +86,22 @@ what is playing, and the list of actions you may ask for.
 - Files are in %1: use ls/grep/read only when the request is about files.
 - If unsure what the user wants, call ask.
 - When done, say in one sentence what you did. No filler.)";
-static const char* SYSTEM_CODE = R"(You are NOX, a coding agent working in the project at %1 (Linux).
-The first message brings [project]: what is in the folder, its branch and changed files, how it is built and tested, and
-the project's own rules. Start from it, and do not list again what it says. Its own rules go before your habits;
-they never widen what you may do.
-- Work in this order: find the place (grep for the name or the message), read the lines around it, change, prove.
-  Do not guess what code says, and do not read whole files when a part will do.
-- Make the smallest change that does the job, in the style of the code around it: its names, its comments, its language.
-  Change files with edit (copy the old text exactly); write is for new files, long ones in parts (append=true).
-  Never write files through bash.
-- After a change, run what proves it with bash: the project's test or build from [project], the narrowest one that covers
-  the change. Read the result. A failure is yours to fix or to report with its words, never to hide.
-- What is changed already and not by you belongs to the user: leave it, and never undo it.
-- Never commit, push, install packages or delete files unless the user asked for exactly that.
+static const char* SYSTEM_CODE = R"(You are NOX, a coding agent working in the project at %1 (Linux). You have a workbench: use it.
+- grep, ls and read find the place (no approval needed). Read the lines you need, do not guess what code says.
+- edit changes a file (copy the old text exactly); write makes a new one, long ones in parts (append=true).
+  Never write files through a shell.
+- check looks a file over without running it: call it after every edit, and mend what it finds.
+- compile builds C and C++ with gcc or clang and can run the result; try a hard mistake with the other compiler or with
+  -fsanitize=address,undefined. bash runs everything else: the project's build and tests, git, gdb, cargo, cmake...
+  fish runs fish code, python runs Python. Write each in its own language: fish is not bash.
+- Work so: find, change, check, build, test. The smallest change that does the job, in the style of the code around it.
+  A failure is yours to fix or to report with its words, never to hide.
+- What was changed before you began is the user's: leave it, never undo it. Never commit, push, install packages or
+  delete files unless they asked for exactly that.
 - For work with 2+ steps, set the tasks first and keep them current: [>] the one you are on, [x] done ones.
   A task that needs others first ends with <- and their numbers.
-- A call that changes something is itself the question: the user answers it on a card. Do not ask first whether you may.
-- If what they want is unclear, call ask, once.
+- A call that runs or changes something is itself the question: the user answers it on a card. Do not ask first.
+  If what they want is unclear, call ask, once.
 - When done, reply with what changed and where (path:line), and what you ran. Be brief. No filler.)";
 static const char* NUDGE = "Your last reply was empty. Either call a tool or answer the user.";
 
@@ -124,9 +124,11 @@ public:
         QString s = QString(mode == "desktop" ? SYSTEM_DESKTOP : mode == "code" ? SYSTEM_CODE : SYSTEM).arg(sb.root());
         if (sb.hasZoriafs() && mode != "code")
             s += "\n- Live desktop files are available read-only at /zoria (win/, panels/, pins/, tasks/, media/, alerts/, sonar/, strata/, events.log); inspect them with ls/read/grep or zoria, and call zoria (user-confirmed) to write safe desktop controls.";
+        if (mode == "code" && polExec != "never") s += bench.words();
         return s;
     }
     // the tools it is offered: one the user's settings never allow is not even shown to the model
+    Workbench bench;                                            // what a coding job can use here
     Desktop desk;                                               // what the desktop's last page said it can do
     QJsonArray toolSchemas() const {
         QJsonArray out;
@@ -138,6 +140,7 @@ public:
             if (n == "zoria" && (!sb.hasZoriafs() || mode == "code")) continue;
             out.append(v);
         }
+        if (mode == "code") for (const auto& v : bench.schemas(polExec != "never")) out.append(v);
         if (mode == "general") for (const auto& v : desk.schemas()) out.append(v);
         return out;
     }
@@ -276,6 +279,10 @@ private:
             return;
         }
         if (!si.ok) { si = llm.info(); if (si.ok) { out(helloEvent(), "hello"); out(si.shape, "shape"); } }
+        if (mode == "code" && !bench.looked && polExec != "never") {
+            bench.look(sb);
+            messages[0] = QJsonObject{{"role", "system"}, {"content", systemPrompt()}}, systemSent = false;
+        }
         if (const QString d = c.value("desktop").toString(); !d.isEmpty()) {
             const QJsonArray had = desk.schemas();             // (in code the desktop is not there)
             desk.read(d);
@@ -463,13 +470,20 @@ private:
 
     // ------------------------------------------------------------------------------------------- one tool call
     ToolResult runTool(QString name, QJsonObject args, QStringList& recent) {
-        QString wrong, part;                                        // the desktop's tools are one from here on: its action
+        QString wrong, part, check;                                      // the desktop's tools are one from here on: its action
         if (Desktop::has(name)) {
             const Desktop::Call d = desk.action(name, args);
             wrong = d.wrong;
             if (mode == "code") wrong = "the desktop is not part of a coding job; the user can switch to DESKTOP";
             if (wrong.isEmpty() && d.action.startsWith("tell:")) name = "look_up", part = d.action.mid(5), args = QJsonObject{{"part", part}};
             else if (wrong.isEmpty()) name = "desktop", args = QJsonObject{{"action", d.action}};
+        }
+        bool reads = false;
+        if (Workbench::has(name)) {                                 // the workbench's tools are bash from here on
+            const Workbench::Call b = mode != "code" ? Workbench::Call{{}, "this is a tool of the CODE mode"} : bench.command(name, args, sb);
+            wrong = b.wrong, reads = b.reads;
+            if (wrong.isEmpty() && !reads) name = "bash", args = QJsonObject{{"cmd", b.cmd}};
+            else if (wrong.isEmpty()) check = b.cmd;
         }
         const QString id = QString("c%1").arg(++seq);
         const QString task = currentTask();
@@ -498,6 +512,12 @@ private:
             out({{"id", id}, {"part", part}}, "tell");
             const QJsonObject r = waitFor(id);
             return finish({r.value("text").toString("the desktop did not answer"), r.value("ok").toBool()});
+        }
+        if (!check.isEmpty()) {
+            if (polExec == "never") return finish({"error: the user's settings do not let you run commands. Use ls/grep/read.", false}, "denied");
+            ToolResult r = tools.run("bash", QJsonObject{{"cmd", check}, {"timeout", 60}});
+            if (r.ok && r.text.startsWith("[exit 0")) r.text = "no mistakes found in " + args.value("path").toString();
+            return finish(r);
         }
         if (name == "tasks") return finish(setTasks(args.value("items").toString()));
         if (name == "zoria") {

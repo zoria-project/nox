@@ -46,6 +46,55 @@ inline QLabel* label(const QString& text, const char* name = nullptr, bool wrap 
 }
 inline void empty(QLayout* l) { while (QLayoutItem* i = l->takeAt(0)) { if (i->widget()) { i->widget()->hide(); i->widget()->deleteLater(); } if (i->layout()) empty(i->layout()); delete i; } }
 
+// A little window in the colours a look would put on, with the colours themselves beside it: whether the words on it can be
+// read is seen before anything changes.
+class Dress : public QWidget {
+public:
+    Dress(const QJsonObject& look, const QFont& f, const QColor& edge, QWidget* p = nullptr) : QWidget(p), m_edge(edge) {
+        const QJsonObject c = look.value("colors").toObject();
+        for (const char* k : {"bg", "bgAlt", "bgRaised", "fg", "fgDim", "fgFaint", "line", "lineDim", "accent", "onAccent", "critical", "amber"}) m_all << QColor(c.value(k).toString());
+        setFont(f);
+        const QFontMetrics m(f);
+        m_row = m.height() + 3;
+        m_width = std::max(330, m.horizontalAdvance("Text you read") + m.horizontalAdvance("Picked  error  warning") + 90);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed), setMinimumWidth(200), setFixedHeight(high());
+        setAccessibleName("How it would look: " + look.value("name").toString());
+    }
+    QSize sizeHint() const override { return {m_width + 14 + 6 * 50, height()}; }
+private:
+    // its own height for its width: a layout that asks for it keeps room for the narrowest one
+    void resizeEvent(QResizeEvent*) override { setFixedHeight(beside(width()) ? high() : high() + 8 + 2 * Chip + 4); }
+    static constexpr int Chip = 28;
+    bool beside(int w) const { return w >= m_width + 14 + 6 * 34; }
+    int high() const { return m_row * 4 + 22; }
+    void paintEvent(QPaintEvent*) override {
+        enum { Bg, BgAlt, BgRaised, Fg, FgDim, FgFaint, Line, LineDim, Accent, OnAccent, Critical, Amber };
+        QPainter p(this);
+        const bool side = beside(width());
+        const QRect r(0, 0, std::min(width(), m_width) - 1, high() - 1);
+        const QFontMetrics m(font());
+        auto word = [&](int x, int y, const QString& t, int c, bool bold = false) { QFont f = font(); f.setBold(bold), p.setFont(f), p.setPen(m_all[c]), p.drawText(x, y + m.ascent(), t); };
+        p.setPen(m_all[Line]), p.setBrush(m_all[Bg]), p.drawRect(r);
+        const int top = m_row + 4;
+        p.fillRect(r.adjusted(1, 1, 0, 0).intersected(QRect(0, 0, r.width(), top)), m_all[BgRaised]);
+        word(9, 3, "Window", Fg, true);
+        p.fillRect(r.right() - 26, top / 2 - 4, 8, 8, m_all[Amber]), p.fillRect(r.right() - 14, top / 2 - 4, 8, 8, m_all[Critical]);
+        const int left = 10, col = left + m.horizontalAdvance("Text you read") + 16, y = top + 6;
+        word(left, y, "Text you read", Fg), word(left, y + m_row, "dim text", FgDim), word(left, y + 2 * m_row, "faint text", FgFaint);
+        const QRect field(col, y - 1, r.right() - col - 9, m_row + 5);
+        p.setPen(m_all[LineDim]), p.setBrush(m_all[BgAlt]), p.drawRect(field);
+        word(col + 8, y + 1, "a field, a card", FgDim);
+        const int by = y + 2 * m_row - 5, picked = m.horizontalAdvance("Picked") + 20;
+        p.fillRect(col, by, picked, m_row + 3, m_all[Accent]);
+        word(col + 9, by + 1, "Picked", OnAccent, true), word(col + picked + 11, by + 1, "error", Critical), word(col + picked + 11 + m.horizontalAdvance("error  "), by + 1, "warning", Amber);
+        const int cx = side ? r.right() + 15 : 0, cy = side ? 0 : high() + 8, each = std::min(58, (width() - cx) / 6);
+        for (int i = 0; i < m_all.size(); ++i) p.setPen(m_edge), p.setBrush(m_all[i]), p.drawRect(cx + (i % 6) * each, cy + (i / 6) * (Chip + 4), each - 5, Chip - 1);
+    }
+    QList<QColor> m_all;
+    QColor m_edge;
+    int m_row = 16, m_width = 330;
+};
+
 // Boxes in a row that go on in the next when it is full.
 class Flowing : public QLayout {
 public:
@@ -798,7 +847,7 @@ private:
     }
     // what waits for you, right over the field: a call it wants to make, or a question
     void card() {
-        const QString is = !c.approvals.isEmpty() ? "a" + c.approvals[0].id + c.approvals[0].text : !c.asks.isEmpty() ? "q" + c.asks[0].id : QString();
+        const QString is = !c.approvals.isEmpty() ? "a" + c.approvals[0].id + c.approvals[0].text + (c.approvals[0].look.isEmpty() ? "" : "+") : !c.asks.isEmpty() ? "q" + c.asks[0].id : c.back.action.isEmpty() || c.busy ? QString() : "b" + c.back.words;
         if (is == cardIs) return;
         cardIs = is;
         empty(cards);
@@ -811,6 +860,13 @@ private:
         v->setContentsMargins(13, 10, 13, 12), v->setSpacing(7);
         auto* row = new QWidget;
         auto* h = new Flowing(row, 7);
+        if (c.approvals.isEmpty() && c.asks.isEmpty()) {              // a look it put on: one step back
+            v->addWidget(label(c.back.words, "said", true));
+            auto* b = button(c.back.button);
+            connect(b, &QPushButton::clicked, this, [this] { c.goBack(); });
+            h->addWidget(b), v->addWidget(row);
+            return;
+        }
         if (c.approvals.isEmpty()) {
             const Question q = c.asks[0];
             v->addWidget(label(q.question, "said", true));
@@ -840,6 +896,18 @@ private:
             room->setFixedHeight(std::clamp(std::max(in->layout()->totalHeightForWidth(std::max({120, room->width(), field->width() - 26})), in->minimumSizeHint().height()) + 4, 24, std::max(80, height() / 3)));
         });
         if (a.name == "outside") v->addWidget(label("ALWAYS HERE lets it into all of " + tilde(a.args.value("folder").toString()) + " for this conversation.", "dim", true));
+        if (a.look.contains("kind")) {                                // new clothes for the desktop: seen before they are worn
+            if (!a.look.value("colors").toObject().isEmpty()) v->addWidget(new Dress(a.look, k.font, k.lineDim));
+            QStringList moved;
+            for (const auto& x : a.look.value("moved").toArray()) moved << x.toString();
+            if (!moved.isEmpty()) v->addWidget(label("Moved a little, so it can be read: " + moved.join(", ") + ".", "dim", true));
+            auto say = [&](const QString& name, const char* kind, std::function<void()> then) { auto* b = button(name, kind); connect(b, &QPushButton::clicked, this, then); h->addWidget(b); };
+            say("DENY", nullptr, [this, id = a.id] { c.approve(id, "deny"); });
+            if (a.look.value("kind").toString() == "palette") say("ANOTHER ONE", nullptr, [this, id = a.id] { c.approve(id, "deny", "make another one: the same wish, clearly different colours and another name"); });
+            say(a.look.value("undo").toBool() ? "GO BACK" : "WEAR IT", "main", [this, id = a.id] { c.approve(id, "once"); });
+            v->addWidget(row);
+            return;
+        }
         const char* names[][3] = {{"DENY", "deny", ""}, {"ONCE", "once", "main"}, {"ALWAYS HERE", "always", ""}};
         for (const auto& n : names) { auto* b = button(n[0], *n[2] ? n[2] : nullptr); connect(b, &QPushButton::clicked, this, [this, id = a.id, w = QString(n[1])] { c.approve(id, w); }); h->addWidget(b); }
         v->addWidget(row);
